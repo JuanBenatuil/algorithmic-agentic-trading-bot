@@ -160,7 +160,7 @@ class TradingBot:
         if not posiciones:
             return
 
-        now_et = datetime.now(self.settings.timezone).strftime("%H:%M ET")
+        now_et = datetime.now(self.settings.timezone).strftime("%Y-%m-%d %H:%M ET")
         print(f"\n  🔍 [{now_et}] Monitoreo de {len(posiciones)} posición(es):")
 
         try:
@@ -185,7 +185,7 @@ class TradingBot:
         Args:
             momento: Etiqueta del ciclo ("apertura" o "mediodía") para el log.
         """
-        now_et = datetime.now(self.settings.timezone).strftime("%H:%M ET")
+        now_et = datetime.now(self.settings.timezone).strftime("%Y-%m-%d %H:%M ET")
         print(f"\n{'='*52}")
         print(f"  ⏱  Ciclo de análisis — {momento.upper()} ({now_et})")
         print(f"{'='*52}")
