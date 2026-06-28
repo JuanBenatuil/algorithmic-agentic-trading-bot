@@ -67,13 +67,13 @@ def get_signal(
 
     death_cross = _is_death_cross(prev_fast, prev_slow, ema_fast, ema_slow)
 
-    # SELL: cruce bajista o RSI sobrecomprado
-    if death_cross or rsi > config.rsi_ob:
-        reason = (
-            f"Death cross EMA{config.ema_fast}/EMA{config.ema_slow}"
-            if death_cross
-            else f"RSI sobrecomprado: {rsi:.1f} > {config.rsi_ob}"
-        )
+    # SELL: solo cruce bajista (death cross).
+    # Antes un RSI > rsi_ob tambien forzaba la venta, pero eso provocaba
+    # whipsaw: vender en sobrecompra y recomprar al normalizarse el RSI,
+    # pagando el spread dos veces (~46% del volumen era churn intradia).
+    # El RSI sobrecomprado sigue bloqueando nuevas compras (ver rsi_ok mas
+    # abajo: rsi < rsi_ob), pero ya no fuerza salidas.
+    if death_cross:
         return AnalysisResult(
             symbol=symbol,
             signal=Signal.SELL,
@@ -81,7 +81,7 @@ def get_signal(
             ema_fast=ema_fast,
             ema_slow=ema_slow,
             rsi=rsi,
-            reason=reason,
+            reason=f"Death cross EMA{config.ema_fast}/EMA{config.ema_slow}",
         )
 
     # BUY: tendencia alcista confirmada (EMA9 > EMA21) + RSI en zona sana

@@ -32,7 +32,7 @@ import os
 import sys
 import time
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import schedule
@@ -73,6 +73,7 @@ class BotSettings:
     days_back: int
     timezone: ZoneInfo
     analysis_slots: tuple[AnalysisSlot, ...]
+    cooldown_minutes: int
 
 
 DEFAULT_SETTINGS = BotSettings(
@@ -84,6 +85,7 @@ DEFAULT_SETTINGS = BotSettings(
         AnalysisSlot(name="apertura", hour=9, minute=35),
         AnalysisSlot(name="mediodia", hour=12, minute=30),
     ),
+    cooldown_minutes=120,  # tras cerrar una posicion, no recomprarla por 2h
 )
 
 
@@ -115,6 +117,7 @@ class TradingBot:
         self._ejecutados_hoy: set[str] = set()
         self._dia_actual: date | None = None
         self._universo: list[str] = list(settings.symbols)
+        self._cooldown: dict[str, datetime] = {}
 
     # ─── Constructor alternativo (factory) ───────────────────────────────────
 
@@ -168,8 +171,10 @@ class TradingBot:
                 print("  💤 Mercado cerrado.\n")
                 return
 
+            antes = set(posiciones)
             precios = self._obtener_precios_actuales(posiciones)
             monitorear_sl_tp(self.trading_client, precios)
+            self._registrar_cierres(antes, set(get_posiciones_abiertas()))
 
         except Exception as e:
             print(f"  ✗ Error en monitoreo: {e}")
@@ -282,7 +287,10 @@ class TradingBot:
                 alpaca_secret_key=self.config.secret_key,
             )
             if nuevo:
-                self._universo = nuevo
+                # Histeresis: las posiciones abiertas siempre entran al universo
+                # para poder gestionar su salida aunque caigan del top del dia.
+                held = list(get_posiciones_abiertas())
+                self._universo = list(dict.fromkeys(nuevo + held))
         except Exception as e:
             print(f"  ⚠️  Error actualizando universo: {e} — se mantiene lista anterior.")
 
@@ -301,8 +309,10 @@ class TradingBot:
         if not posiciones:
             return
         print(f"  🔍 Revisando {len(posiciones)} posición(es) abierta(s):")
+        antes = set(posiciones)
         precios = self._obtener_precios_actuales(posiciones)
         monitorear_sl_tp(self.trading_client, precios)
+        self._registrar_cierres(antes, set(get_posiciones_abiertas()))
 
     def _analizar_simbolo(self, symbol: str, saldo: float) -> None:
         """Ejecuta el pipeline completo de análisis para un símbolo.
@@ -331,6 +341,7 @@ class TradingBot:
         print_analysis(result)
 
         senal_final = self._aplicar_filtro_sentimiento(symbol, result.signal)
+        senal_final = self._aplicar_cooldown(symbol, senal_final)
 
         ejecutar_senal(
             trading_client=self.trading_client,
@@ -339,6 +350,9 @@ class TradingBot:
             precio_actual=result.close,
             saldo_disponible=saldo,
         )
+
+        if senal_final == Signal.SELL:
+            self._registrar_cierres({symbol}, set(get_posiciones_abiertas()))
 
     def _aplicar_filtro_sentimiento(self, symbol: str, signal: Signal) -> Signal:
         """Consulta el sentimiento de noticias y bloquea BUYs negativos.
@@ -368,11 +382,43 @@ class TradingBot:
 
         return signal
 
+    def _registrar_cierres(self, antes: set[str], despues: set[str]) -> None:
+        """Pone en cooldown los símbolos que se cerraron en esta operación.
+
+        Compara las posiciones abiertas antes y después de un cierre (SL/TP
+        o señal de venta). Los nombres que desaparecieron entran en cooldown
+        para no recomprarlos el mismo día — evita el churn close→rebuy que
+        representaba ~46% del volumen.
+        """
+        cerradas = antes - despues
+        if not cerradas:
+            return
+        hasta = datetime.now(self.settings.timezone) + timedelta(
+            minutes=self.settings.cooldown_minutes
+        )
+        for symbol in cerradas:
+            self._cooldown[symbol] = hasta
+            print(
+                f"  ⏳ [{symbol}] en cooldown hasta {hasta.strftime('%H:%M ET')} "
+                f"— no se recomprará hoy."
+            )
+
+    def _aplicar_cooldown(self, symbol: str, signal: Signal) -> Signal:
+        """Bloquea un BUY si el símbolo se cerró hace poco (cooldown activo)."""
+        if signal != Signal.BUY:
+            return signal
+        hasta = self._cooldown.get(symbol)
+        if hasta and datetime.now(self.settings.timezone) < hasta:
+            print(f"  ⏳ [{symbol}] BUY omitido — en cooldown tras cierre reciente.")
+            return Signal.HOLD
+        return signal
+
     def _resetear_registro_si_nuevo_dia(self, hoy: date) -> None:
         """Limpia el registro de ciclos ejecutados al cambiar de día."""
         if self._dia_actual != hoy:
             self._dia_actual = hoy
             self._ejecutados_hoy.clear()
+            self._cooldown.clear()
 
     def _imprimir_configuracion(self) -> None:
         """Muestra el resumen de configuración al arrancar el bot."""
